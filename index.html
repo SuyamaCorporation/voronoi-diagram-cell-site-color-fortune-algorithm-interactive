@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ボロノイ図 インタラクティブ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Noto Sans JP', sans-serif; }
+  #voronoiCanvas { cursor: crosshair; }
+</style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex flex-col items-center py-6 px-4">
+<h1 class="text-3xl font-bold mb-4 text-teal-300">ボロノイ図 インタラクティブ</h1>
+
+<div class="flex gap-6 flex-wrap justify-center w-full max-w-6xl">
+  <div class="flex flex-col items-center gap-2">
+    <canvas id="voronoiCanvas" width="580" height="520" aria-label="ボロノイ図インタラクティブキャンバス" class="rounded-xl border border-gray-700"></canvas>
+    <div class="text-xs text-gray-500">クリック: 母点追加 ／ 母点ドラッグ: 移動 ／ Shift+クリック: 削除</div>
+  </div>
+
+  <div class="bg-gray-800 rounded-xl p-5 flex flex-col gap-4 w-60">
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">母点数: <span id="siteCountDisplay">0</span></label>
+      <input type="range" id="siteCountSlider" min="3" max="100" value="20" class="w-full" aria-label="母点数スライダー">
+    </div>
+    <button id="randomBtn" class="bg-teal-700 hover:bg-teal-600 text-white font-bold py-2 rounded transition text-sm" aria-label="ランダム配置">ランダム配置</button>
+    <button id="clearBtn" class="bg-gray-600 hover:bg-gray-500 text-white font-bold py-2 rounded transition text-sm" aria-label="全クリア">全クリア</button>
+
+    <div>
+      <label class="text-xs text-gray-400 block mb-1">カラースキーム</label>
+      <select id="colorScheme" class="w-full bg-gray-700 text-white rounded px-2 py-1 text-sm" aria-label="カラースキーム選択">
+        <option value="pastel">パステル</option>
+        <option value="vivid">ビビッド</option>
+        <option value="dark">ダーク</option>
+        <option value="mono">モノクロ</option>
+        <option value="rainbow">レインボー</option>
+      </select>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <input type="checkbox" id="showBorders" checked class="w-4 h-4" aria-label="境界線を表示">
+      <label for="showBorders" class="text-sm">境界線を表示</label>
+    </div>
+    <div class="flex items-center gap-2">
+      <input type="checkbox" id="showSites" checked class="w-4 h-4" aria-label="母点を表示">
+      <label for="showSites" class="text-sm">母点を表示</label>
+    </div>
+    <div class="flex items-center gap-2">
+      <input type="checkbox" id="showDelaunay" class="w-4 h-4" aria-label="ドロネー三角形を表示">
+      <label for="showDelaunay" class="text-sm">ドロネー三角形</label>
+    </div>
+
+    <div class="border-t border-gray-600 pt-2 text-xs text-gray-400 space-y-1">
+      <div>母点数: <span id="siteCount" class="text-teal-300">0</span></div>
+      <div class="text-gray-500 text-xs mt-1">Canvas 2D 描画（Brute Force）</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('voronoiCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let sites = [];
+let colors = [];
+let dragging = -1;
+let dragOffX = 0, dragOffY = 0;
+
+function randomColor(scheme) {
+  switch (scheme) {
+    case 'pastel': return `hsl(${Math.random()*360},${50+Math.random()*30}%,${70+Math.random()*15}%)`;
+    case 'vivid': return `hsl(${Math.random()*360},${80+Math.random()*20}%,${50+Math.random()*15}%)`;
+    case 'dark': return `hsl(${Math.random()*360},${40+Math.random()*30}%,${25+Math.random()*20}%)`;
+    case 'mono': { const v = Math.floor(40+Math.random()*150); return `rgb(${v},${v},${v})`; }
+    case 'rainbow': { const h = sites.length * 30; return `hsl(${h%360},70%,55%)`; }
+    default: return `hsl(${Math.random()*360},60%,60%)`;
+  }
+}
+
+function getScheme() { return document.getElementById('colorScheme').value; }
+
+function addSite(x, y) {
+  sites.push({x, y});
+  colors.push(randomColor(getScheme()));
+  updateCountDisplay();
+}
+
+function updateCountDisplay() {
+  document.getElementById('siteCountDisplay').textContent = sites.length;
+  document.getElementById('siteCount').textContent = sites.length;
+}
+
+function drawVoronoi() {
+  if (sites.length === 0) {
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  const imageData = ctx.createImageData(W, H);
+  const data = imageData.data;
+
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      let minDist = Infinity, minIdx = 0;
+      for (let i = 0; i < sites.length; i++) {
+        const dx = px - sites[i].x, dy = py - sites[i].y;
+        const d = dx*dx + dy*dy;
+        if (d < minDist) { minDist = d; minIdx = i; }
+      }
+
+      // 色をパース
+      const col = parseColorToRgb(colors[minIdx]);
+      const idx = (py * W + px) * 4;
+      data[idx] = col[0]; data[idx+1] = col[1]; data[idx+2] = col[2]; data[idx+3] = 255;
+    }
+  }
+  ctx.putImageData(imageData, 0, 0);
+
+  // 境界線
+  if (document.getElementById('showBorders').checked) {
+    drawBorders();
+  }
+
+  // ドロネー
+  if (document.getElementById('showDelaunay').checked) {
+    drawDelaunayEdges();
+  }
+
+  // 母点
+  if (document.getElementById('showSites').checked) {
+    sites.forEach((s, i) => {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = colors[i];
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 3, 0, Math.PI*2);
+      ctx.fill();
+    });
+  }
+}
+
+function drawBorders() {
+  // エッジピクセルを検出して描画
+  const imageData = ctx.getImageData(0, 0, W, H);
+  const data = imageData.data;
+  const owned = new Int16Array(W * H);
+
+  // 所有者マップ
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      let minDist = Infinity, minIdx = 0;
+      for (let i = 0; i < sites.length; i++) {
+        const dx = px - sites[i].x, dy = py - sites[i].y;
+        const d = dx*dx + dy*dy;
+        if (d < minDist) { minDist = d; minIdx = i; }
+      }
+      owned[py * W + px] = minIdx;
+    }
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1;
+  for (let py = 1; py < H-1; py++) {
+    for (let px = 1; px < W-1; px++) {
+      const me = owned[py*W+px];
+      if (owned[(py-1)*W+px] !== me || owned[(py+1)*W+px] !== me ||
+          owned[py*W+px-1] !== me || owned[py*W+px+1] !== me) {
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.fillRect(px, py, 1, 1);
+      }
+    }
+  }
+}
+
+function drawDelaunayEdges() {
+  if (sites.length < 3) return;
+  // 簡易ドロネー（ボロノイの双対グラフ）: 近傍同士を接続
+  ctx.strokeStyle = 'rgba(255,200,0,0.3)';
+  ctx.lineWidth = 1;
+  // brute force nearest neighbors
+  for (let i = 0; i < sites.length; i++) {
+    for (let j = i+1; j < sites.length; j++) {
+      const mx = (sites[i].x + sites[j].x) / 2;
+      const my = (sites[i].y + sites[j].y) / 2;
+      // ボロノイの辺（近傍チェックを簡易化）
+      let nearest = i;
+      let minD = (mx-sites[i].x)**2 + (my-sites[i].y)**2;
+      let isEdge = true;
+      for (let k = 0; k < sites.length; k++) {
+        if (k === i || k === j) continue;
+        const d = (mx-sites[k].x)**2 + (my-sites[k].y)**2;
+        if (d < minD - 1) { isEdge = false; break; }
+      }
+      if (isEdge) {
+        ctx.beginPath();
+        ctx.moveTo(sites[i].x, sites[i].y);
+        ctx.lineTo(sites[j].x, sites[j].y);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+// CSSカラーをRGBに変換（HSL対応簡易版）
+const colorCache = {};
+const tempCanvas = document.createElement('canvas');
+tempCanvas.width = tempCanvas.height = 1;
+const tempCtx = tempCanvas.getContext('2d');
+
+function parseColorToRgb(color) {
+  if (colorCache[color]) return colorCache[color];
+  tempCtx.fillStyle = color;
+  tempCtx.fillRect(0, 0, 1, 1);
+  const d = tempCtx.getImageData(0, 0, 1, 1).data;
+  const result = [d[0], d[1], d[2]];
+  colorCache[color] = result;
+  return result;
+}
+
+function randomizeSites() {
+  const count = parseInt(document.getElementById('siteCountSlider').value);
+  sites = [];
+  colors = [];
+  const scheme = getScheme();
+  for (let i = 0; i < count; i++) {
+    sites.push({ x: Math.random() * W, y: Math.random() * H });
+    colors.push(randomColor(scheme));
+  }
+  updateCountDisplay();
+  drawVoronoi();
+}
+
+canvas.addEventListener('mousedown', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (W / rect.width);
+  const my = (e.clientY - rect.top) * (H / rect.height);
+
+  if (e.shiftKey) {
+    // Shift+クリックで削除
+    let closestIdx = -1, closestDist = 20;
+    sites.forEach((s, i) => {
+      const d = Math.sqrt((mx-s.x)**2 + (my-s.y)**2);
+      if (d < closestDist) { closestDist = d; closestIdx = i; }
+    });
+    if (closestIdx >= 0) {
+      sites.splice(closestIdx, 1);
+      colors.splice(closestIdx, 1);
+      updateCountDisplay();
+      drawVoronoi();
+    }
+    return;
+  }
+
+  // ドラッグ開始
+  let closestIdx = -1, closestDist = 20;
+  sites.forEach((s, i) => {
+    const d = Math.sqrt((mx-s.x)**2 + (my-s.y)**2);
+    if (d < closestDist) { closestDist = d; closestIdx = i; }
+  });
+
+  if (closestIdx >= 0) {
+    dragging = closestIdx;
+    dragOffX = sites[closestIdx].x - mx;
+    dragOffY = sites[closestIdx].y - my;
+  }
+});
+
+canvas.addEventListener('click', e => {
+  if (dragging >= 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (W / rect.width);
+  const my = (e.clientY - rect.top) * (H / rect.height);
+  if (!e.shiftKey) {
+    addSite(mx, my);
+    drawVoronoi();
+  }
+});
+
+canvas.addEventListener('mousemove', e => {
+  if (dragging < 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (W / rect.width);
+  const my = (e.clientY - rect.top) * (H / rect.height);
+  sites[dragging] = { x: mx + dragOffX, y: my + dragOffY };
+  drawVoronoi();
+});
+
+canvas.addEventListener('mouseup', () => { dragging = -1; });
+canvas.addEventListener('mouseleave', () => { dragging = -1; });
+
+document.getElementById('randomBtn').addEventListener('click', randomizeSites);
+document.getElementById('clearBtn').addEventListener('click', () => {
+  sites = []; colors = [];
+  updateCountDisplay();
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(0, 0, W, H);
+});
+document.getElementById('showBorders').addEventListener('change', drawVoronoi);
+document.getElementById('showSites').addEventListener('change', drawVoronoi);
+document.getElementById('showDelaunay').addEventListener('change', drawVoronoi);
+document.getElementById('colorScheme').addEventListener('change', () => {
+  colors = sites.map(() => randomColor(getScheme()));
+  drawVoronoi();
+});
+document.getElementById('siteCountSlider').addEventListener('input', function() {
+  document.getElementById('siteCountDisplay').textContent = this.value;
+});
+
+// 初期化
+randomizeSites();
+</script>
+</body>
+</html>
